@@ -1,0 +1,25 @@
+services:
+  radius:
+    build:
+      context: ./docker/radius
+    command: ['-X']
+    ports:
+      - '1812:1812/udp'
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    command: ['start-dev', '--features=quick-theme']
+    depends_on:
+      - radius
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports:
+      - '6352:8080'
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+      - ./providers:/opt/keycloak/providers
+      - ./themes:/opt/keycloak/themes
+
+volumes:
+  keycloak_data:

@@ -1,0 +1,3 @@
+# For this plugin, User-Name must match the Keycloak username (or mapped attribute)
+# and Cleartext-Password is the OTP value the user will enter on the second step.
+alice   Cleartext-Password := "123456"
