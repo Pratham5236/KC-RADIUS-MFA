@@ -14,7 +14,6 @@ import org.keycloak.models.UserModel;
 public class RadiusOtpAuthenticator implements Authenticator {
 
     private static final Logger LOG = Logger.getLogger(RadiusOtpAuthenticator.class);
-
     private static final String FORM_TEMPLATE = "radius-otp.ftl";
 
     @Override
@@ -23,7 +22,6 @@ public class RadiusOtpAuthenticator implements Authenticator {
             context.failure(AuthenticationFlowError.UNKNOWN_USER);
             return;
         }
-
         Response challenge = context.form()
             .setAttribute("otpLabel", "One-time password")
             .createForm(FORM_TEMPLATE);
@@ -65,7 +63,7 @@ public class RadiusOtpAuthenticator implements Authenticator {
         try {
             result = radiusClient.authenticate(username, otp);
         } catch (Exception e) {
-            LOG.warnf(e, "RADIUS OTP authentication failed due to technical error for user %s", context.getUser().getUsername());
+            LOG.warnf(e, "RADIUS OTP authentication failed for user %s", context.getUser().getUsername());
             context.failure(AuthenticationFlowError.INTERNAL_ERROR);
             return;
         }
@@ -82,46 +80,23 @@ public class RadiusOtpAuthenticator implements Authenticator {
         context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, challenge);
     }
 
-    @Override
-    public boolean requiresUser() {
-        return true;
-    }
-
-    @Override
-    public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) {
-        return true;
-    }
-
-    @Override
-    public void setRequiredActions(KeycloakSession session, RealmModel realm, UserModel user) {
-        // No required actions
-    }
-
-    @Override
-    public void close() {
-        // No-op
-    }
+    @Override public boolean requiresUser() { return true; }
+    @Override public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) { return true; }
+    @Override public void setRequiredActions(KeycloakSession session, RealmModel realm, UserModel user) { }
+    @Override public void close() { }
 
     private static String resolveRadiusUsername(UserModel user, String usernameAttribute) {
         if (usernameAttribute != null && !usernameAttribute.isBlank()) {
             String mapped = trimToNull(user.getFirstAttribute(usernameAttribute));
-            if (mapped != null) {
-                return mapped;
-            }
+            if (mapped != null) return mapped;
         }
-
         String username = trimToNull(user.getUsername());
-        if (username != null) {
-            return username;
-        }
-
+        if (username != null) return username;
         return trimToNull(user.getEmail());
     }
 
     private static String trimToNull(String value) {
-        if (value == null) {
-            return null;
-        }
+        if (value == null) return null;
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
     }
@@ -141,11 +116,10 @@ public class RadiusOtpAuthenticator implements Authenticator {
             }
 
             Map<String, String> cfg = context.getAuthenticatorConfig().getConfig();
-            String host = trimToNull(cfg.get(RadiusOtpAuthenticatorFactory.CFG_RADIUS_HOST));
-            String secret = trimToNull(cfg.get(RadiusOtpAuthenticatorFactory.CFG_SHARED_SECRET));
-            if (host == null || secret == null) {
-                throw new IllegalArgumentException("radiusHost/sharedSecret must be configured");
-            }
+            
+            // These now come from UI config (which was pre-populated with env var defaults)
+            String host = requireConfig(cfg, RadiusOtpAuthenticatorFactory.CFG_RADIUS_HOST);
+            String secret = requireConfig(cfg, RadiusOtpAuthenticatorFactory.CFG_SHARED_SECRET);
 
             int port = parseInt(cfg.get(RadiusOtpAuthenticatorFactory.CFG_RADIUS_PORT), 1812);
             int timeout = parseInt(cfg.get(RadiusOtpAuthenticatorFactory.CFG_TIMEOUT_MS), 3000);
@@ -166,15 +140,21 @@ public class RadiusOtpAuthenticator implements Authenticator {
             return new RadiusRuntimeConfig(host, port, secret, timeout, retries, usernameAttribute, nasIdentifier);
         }
 
+        private static String requireConfig(Map<String, String> cfg, String key) {
+            String value = trimToNull(cfg.get(key));
+            if (value == null) {
+                throw new IllegalArgumentException("Required config missing: " + key);
+            }
+            return value;
+        }
+
         private static int parseInt(String value, int defaultValue) {
             String parsed = trimToNull(value);
-            if (parsed == null) {
-                return defaultValue;
-            }
+            if (parsed == null) return defaultValue;
             try {
                 return Integer.parseInt(parsed);
             } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Invalid numeric configuration value: " + parsed, e);
+                throw new IllegalArgumentException("Invalid numeric value: " + parsed, e);
             }
         }
     }

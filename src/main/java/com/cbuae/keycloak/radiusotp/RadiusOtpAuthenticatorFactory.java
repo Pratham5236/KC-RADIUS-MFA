@@ -8,6 +8,7 @@ import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.provider.ProviderConfigProperty;
+import org.jboss.logging.Logger;
 
 public class RadiusOtpAuthenticatorFactory implements AuthenticatorFactory {
 
@@ -21,61 +22,63 @@ public class RadiusOtpAuthenticatorFactory implements AuthenticatorFactory {
     static final String CFG_USERNAME_ATTRIBUTE = "usernameAttribute";
     static final String CFG_NAS_IDENTIFIER = "nasIdentifier";
 
+    private static final String ENV_PREFIX = "KC_RADIUS_OTP_";
+    private static final Logger LOG = Logger.getLogger(RadiusOtpAuthenticatorFactory.class);
+
     private static final List<ProviderConfigProperty> CONFIG_PROPERTIES =
         List.of(
-            config(
+            configEnvDefault(
                 CFG_RADIUS_HOST,
                 "RADIUS Host",
                 "FortiAuthenticator RADIUS server hostname or IP",
                 ProviderConfigProperty.STRING_TYPE,
-                null
+                "RADIUS_HOST"
             ),
-            config(
+            configEnvDefault(
                 CFG_RADIUS_PORT,
                 "RADIUS Port",
                 "RADIUS authentication port",
                 ProviderConfigProperty.STRING_TYPE,
-                "1812"
+                "RADIUS_PORT"
             ),
-            config(
+            configEnvDefault(
                 CFG_SHARED_SECRET,
                 "RADIUS Shared Secret",
                 "Shared secret configured for this RADIUS client",
                 ProviderConfigProperty.PASSWORD,
-                null
+                "SHARED_SECRET"
             ),
-            config(
+            configEnvDefault(
                 CFG_TIMEOUT_MS,
                 "Timeout (ms)",
                 "UDP socket timeout per attempt",
                 ProviderConfigProperty.STRING_TYPE,
-                "3000"
+                "TIMEOUT_MS"
             ),
-            config(
+            configEnvDefault(
                 CFG_RETRIES,
                 "Retries",
                 "Number of retry attempts after timeout",
                 ProviderConfigProperty.STRING_TYPE,
-                "1"
+                "RETRIES"
             ),
-            config(
+            configEnvDefault(
                 CFG_USERNAME_ATTRIBUTE,
                 "Username Attribute",
                 "Optional user attribute to send instead of username",
                 ProviderConfigProperty.STRING_TYPE,
-                ""
+                "USERNAME_ATTRIBUTE"
             ),
-            config(
+            configEnvDefault(
                 CFG_NAS_IDENTIFIER,
                 "NAS Identifier",
                 "Optional NAS-Identifier attribute sent to RADIUS",
                 ProviderConfigProperty.STRING_TYPE,
-                "keycloak"
+                "NAS_IDENTIFIER"
             )
         );
 
-    private static final RadiusOtpAuthenticator SINGLETON =
-        new RadiusOtpAuthenticator();
+    private static final RadiusOtpAuthenticator SINGLETON = new RadiusOtpAuthenticator();
 
     @Override
     public String getDisplayType() {
@@ -107,7 +110,8 @@ public class RadiusOtpAuthenticatorFactory implements AuthenticatorFactory {
 
     @Override
     public String getHelpText() {
-        return "Prompts for OTP and validates it against an external RADIUS server (OTP-only policy).";
+        return "Prompts for OTP and validates it against an external RADIUS server. "
+             + "Environment variables KC_RADIUS_OTP_* are used as defaults.";
     }
 
     @Override
@@ -122,7 +126,7 @@ public class RadiusOtpAuthenticatorFactory implements AuthenticatorFactory {
 
     @Override
     public void init(Config.Scope config) {
-        // No global init
+        // No-op
     }
 
     @Override
@@ -140,19 +144,44 @@ public class RadiusOtpAuthenticatorFactory implements AuthenticatorFactory {
         return PROVIDER_ID;
     }
 
-    private static ProviderConfigProperty config(
+    /**
+     * Creates a config property that pulls its default value from an environment variable.
+     * The UI will pre-populate with this value when adding the step to a flow.
+     */
+    private static ProviderConfigProperty configEnvDefault(
         String name,
         String label,
         String helpText,
         String type,
-        String defaultValue
+        String envSuffix
     ) {
+        String envVar = ENV_PREFIX + envSuffix;
+        String envValue = System.getenv(envVar);
+        
+        // Use env var as default, otherwise hardcoded fallback
+        String defaultValue = envValue != null ? envValue : getHardcodedDefault(name);
+        
+        if (envValue != null) {
+            LOG.infof("Using environment variable %s as default for %s", envVar, name);
+        }
+
         ProviderConfigProperty p = new ProviderConfigProperty();
         p.setName(name);
         p.setLabel(label);
-        p.setHelpText(helpText);
+        p.setHelpText(helpText + (envValue != null ? " (default from " + envVar + ")" : ""));
         p.setType(type);
         p.setDefaultValue(defaultValue);
         return p;
+    }
+
+    private static String getHardcodedDefault(String configKey) {
+        return switch (configKey) {
+            case CFG_RADIUS_PORT -> "1812";
+            case CFG_TIMEOUT_MS -> "3000";
+            case CFG_RETRIES -> "1";
+            case CFG_NAS_IDENTIFIER -> "keycloak";
+            case CFG_USERNAME_ATTRIBUTE -> "";
+            default -> null;
+        };
     }
 }
