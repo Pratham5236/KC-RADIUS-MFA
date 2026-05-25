@@ -14,12 +14,16 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.List;
+import org.jboss.logging.Logger;
 
 class RadiusClient {
 
-    private static final int ACCESS_REQUEST  = 1;
-    private static final int ACCESS_ACCEPT   = 2;
-    private static final int ACCESS_REJECT   = 3;
+    private static final Logger LOG = Logger.getLogger(RadiusClient.class);
+
+    private static final int ACCESS_REQUEST   = 1;
+    private static final int ACCESS_ACCEPT    = 2;
+    private static final int ACCESS_REJECT    = 3;
     private static final int ACCESS_CHALLENGE = 11;
 
     private static final int ATTR_USER_NAME      = 1;
@@ -30,9 +34,19 @@ class RadiusClient {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final RadiusOtpAuthenticator.RadiusRuntimeConfig config;
+    private final List<String> hosts;
 
     RadiusClient(RadiusOtpAuthenticator.RadiusRuntimeConfig config) {
         this.config = config;
+        // Split on comma or semicolon, trim whitespace
+        this.hosts = Arrays.stream(config.host().split("[,;]"))
+            .map(String::trim)
+            .filter(h -> !h.isEmpty())
+            .toList();
+        if (this.hosts.isEmpty()) {
+            throw new IllegalArgumentException("No RADIUS hosts configured");
+        }
+        LOG.infof("RADIUS OTP configured with %d host(s): %s", this.hosts.size(), this.hosts);
     }
 
     record Result(boolean accepted, String replyMessage) {}
@@ -46,15 +60,28 @@ class RadiusClient {
         byte[] encryptedPassword = encryptPassword(otp, secret, authenticator);
 
         byte[] packet = buildAccessRequest(id, authenticator, username, encryptedPassword);
-        byte[] response = sendAndReceive(packet);
 
-        return parseResponse(response, id, secret, authenticator);
+        // Try each host in order, fail over on IOException (timeout, unreachable, etc.)
+        IOException lastException = null;
+        for (String host : hosts) {
+            try {
+                LOG.debugf("Trying RADIUS host %s for user %s", host, username);
+                byte[] response = sendAndReceive(host, packet);
+                Result result = parseResponse(response, id, secret, authenticator);
+                LOG.infof("RADIUS host %s responded for user %s: accepted=%s", host, username, result.accepted());
+                return result;
+            } catch (IOException e) {
+                LOG.warnf(e, "RADIUS host %s failed for user %s, trying next...", host, username);
+                lastException = e;
+            }
+        }
+
+        throw new IOException("All RADIUS hosts failed: " + hosts, lastException);
     }
 
     // RFC 2865: encrypt password in 16-byte chunks XORed with MD5(secret + authenticator)
     private byte[] encryptPassword(String password, byte[] secret, byte[] authenticator) {
         byte[] passwordBytes = password.getBytes(StandardCharsets.UTF_8);
-        // Pad to multiple of 16
         int paddedLen = ((passwordBytes.length + 15) / 16) * 16;
         if (paddedLen == 0) paddedLen = 16;
         byte[] padded = Arrays.copyOf(passwordBytes, paddedLen);
@@ -83,23 +110,21 @@ class RadiusClient {
 
     private byte[] buildAccessRequest(byte id, byte[] authenticator,
                                       String username, byte[] encryptedPassword) {
-        byte[] userNameBytes   = username.getBytes(StandardCharsets.UTF_8);
-        byte[] nasIdBytes      = config.nasIdentifier() != null && !config.nasIdentifier().isBlank()
-                                 ? config.nasIdentifier().getBytes(StandardCharsets.UTF_8)
-                                 : null;
+        byte[] userNameBytes = username.getBytes(StandardCharsets.UTF_8);
+        byte[] nasIdBytes = config.nasIdentifier() != null && !config.nasIdentifier().isBlank()
+            ? config.nasIdentifier().getBytes(StandardCharsets.UTF_8)
+            : null;
 
-        // Calculate total length
         int length = 20; // header
-        length += 2 + userNameBytes.length;         // User-Name attr
-        length += 2 + encryptedPassword.length;     // User-Password attr
+        length += 2 + userNameBytes.length;
+        length += 2 + encryptedPassword.length;
         if (nasIdBytes != null) {
-            length += 2 + nasIdBytes.length;        // NAS-Identifier attr
+            length += 2 + nasIdBytes.length;
         }
 
         byte[] packet = new byte[length];
         int pos = 0;
 
-        // Header
         packet[pos++] = ACCESS_REQUEST;
         packet[pos++] = id;
         packet[pos++] = (byte) (length >> 8);
@@ -107,19 +132,16 @@ class RadiusClient {
         System.arraycopy(authenticator, 0, packet, pos, 16);
         pos += 16;
 
-        // User-Name
         packet[pos++] = ATTR_USER_NAME;
         packet[pos++] = (byte) (2 + userNameBytes.length);
         System.arraycopy(userNameBytes, 0, packet, pos, userNameBytes.length);
         pos += userNameBytes.length;
 
-        // User-Password
         packet[pos++] = ATTR_USER_PASSWORD;
         packet[pos++] = (byte) (2 + encryptedPassword.length);
         System.arraycopy(encryptedPassword, 0, packet, pos, encryptedPassword.length);
         pos += encryptedPassword.length;
 
-        // NAS-Identifier (optional)
         if (nasIdBytes != null) {
             packet[pos++] = ATTR_NAS_IDENTIFIER;
             packet[pos++] = (byte) (2 + nasIdBytes.length);
@@ -129,8 +151,8 @@ class RadiusClient {
         return packet;
     }
 
-    private byte[] sendAndReceive(byte[] payload) throws IOException {
-        InetAddress serverAddress = InetAddress.getByName(config.host());
+    private byte[] sendAndReceive(String host, byte[] payload) throws IOException {
+        InetAddress serverAddress = InetAddress.getByName(host);
         DatagramPacket outbound = new DatagramPacket(payload, payload.length, serverAddress, config.port());
 
         IOException lastException = null;
@@ -151,7 +173,7 @@ class RadiusClient {
             }
         }
 
-        throw lastException != null ? lastException : new IOException("RADIUS request failed");
+        throw lastException != null ? lastException : new IOException("RADIUS request failed to " + host);
     }
 
     private Result parseResponse(byte[] response, byte id, byte[] secret, byte[] requestAuthenticator)
@@ -164,7 +186,6 @@ class RadiusClient {
             throw new IOException("RADIUS response identifier mismatch");
         }
 
-        // Verify response authenticator: MD5(code+id+length+requestAuth+attrs+secret)
         byte[] receivedAuth = Arrays.copyOfRange(response, 4, 20);
         try {
             MessageDigest md5 = MessageDigest.getInstance("MD5");
@@ -189,8 +210,8 @@ class RadiusClient {
         int code = response[0] & 0xFF;
 
         return switch (code) {
-            case ACCESS_ACCEPT   -> new Result(true,  replyMessage);
-            case ACCESS_REJECT   -> new Result(false, replyMessage);
+            case ACCESS_ACCEPT    -> new Result(true,  replyMessage);
+            case ACCESS_REJECT    -> new Result(false, replyMessage);
             case ACCESS_CHALLENGE -> new Result(false, "RADIUS challenge is not supported in OTP-only mode");
             default -> new Result(false, "Unexpected RADIUS response code: " + code);
         };

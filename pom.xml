@@ -5,7 +5,7 @@
 
     <groupId>com.cbuae.keycloak</groupId>
     <artifactId>keycloak-radius-otp-authenticator</artifactId>
-    <version>1.0.0</version>
+    <version>1.0.1</version>
     <packaging>jar</packaging>
 
     <properties>
